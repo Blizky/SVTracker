@@ -2,7 +2,7 @@
   "Name": "SVTracker",
   "Author": "Blizky",
   "Version": "0.1.5",
-  "Description": "Track items by exact quality and quantity, with reminders for quests and birthday gifts.",
+  "Description": "Track with /track [item] [modifiers]; check with /check; list with /tracking. Quality: -n/-s/-g/-i. Amount: -a=1 to 1000. Includes quest and birthday gift reminders.",
   "UniqueID": "LocalDev.StardewValleyItemTracker",
   "EntryDll": "SVTracker.dll",
   "MinimumApiVersion": "4.0.0"
