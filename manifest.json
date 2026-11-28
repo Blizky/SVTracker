@@ -1,8 +1,8 @@
 {
   "Name": "SVTracker",
   "Author": "Blizky",
-  "Version": "0.1.3",
-  "Description": "Track items you want to find, with reminders for gifts, quests, birthdays, and Community Center bundles.",
+  "Version": "0.1.5",
+  "Description": "Track items by exact quality and quantity, with reminders for quests and birthday gifts.",
   "UniqueID": "LocalDev.StardewValleyItemTracker",
   "EntryDll": "SVTracker.dll",
   "MinimumApiVersion": "4.0.0"

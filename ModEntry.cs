@@ -19,12 +19,13 @@ internal sealed class ModEntry : Mod
     private TrackerSaveData data = new();
     private List<CatalogItem> catalog = new();
     private readonly Dictionary<string, int> inventoryBaselines = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<int, int>> qualityInventoryBaselines = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TimeSpan> lastNotificationByItem = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<BirthdayMatch>> birthdayWatch = new(StringComparer.Ordinal);
-    private readonly List<CommunityBundleInfo> communityBundles = new();
     private readonly Queue<HudNotice> pendingHudNotices = new();
     private HudNotice? currentHudNotice;
     private float currentHudNoticeTimeLeft;
+    private float goalCelebrationTimeLeftMs;
 
     public override void Entry(IModHelper helper)
     {
@@ -39,12 +40,13 @@ internal sealed class ModEntry : Mod
             this.data = new();
             this.catalog.Clear();
             this.inventoryBaselines.Clear();
+            this.qualityInventoryBaselines.Clear();
             this.lastNotificationByItem.Clear();
             this.birthdayWatch.Clear();
-            this.communityBundles.Clear();
             this.pendingHudNotices.Clear();
             this.currentHudNotice = null;
             this.currentHudNoticeTimeLeft = 0;
+            this.goalCelebrationTimeLeftMs = 0;
         };
 
         this.RegisterChatCommand("track", "Track an item: /track <item name>[, note]", this.TrackCommand);
@@ -84,7 +86,6 @@ internal sealed class ModEntry : Mod
         this.currentHudNoticeTimeLeft = 0;
         this.data = this.Helper.Data.ReadSaveData<TrackerSaveData>(SaveDataKey) ?? new();
         this.BuildCatalog();
-        this.RefreshCommunityCenterBundles();
         this.RefreshBirthdayWatch();
         this.ResetInventoryBaselines();
         this.Monitor.Log($"Loaded {this.catalog.Count} item definitions. Use /track, /untrack, or /tracking in the in-game chat.", LogLevel.Info);
@@ -95,71 +96,9 @@ internal sealed class ModEntry : Mod
     private void OnDayStarted(object? sender, DayStartedEventArgs e)
     {
         if (!Context.IsWorldReady) return;
-        this.RefreshCommunityCenterBundles();
         this.RefreshBirthdayWatch();
         this.ResetInventoryBaselines();
         this.NotifyBirthdayGiftsToday();
-    }
-
-    private void RefreshCommunityCenterBundles()
-    {
-        this.communityBundles.Clear();
-        var activeData = Game1.netWorldState.Value.BundleData;
-        var bundleData = activeData.Count > 0
-            ? activeData
-            : this.Helper.GameContent.Load<Dictionary<string, string>>("Data/Bundles");
-        foreach (var pair in bundleData)
-        {
-            var keyParts = pair.Key.Split('/');
-            if (keyParts.Length < 2 || keyParts[0].Equals("Abandoned Joja Mart", StringComparison.OrdinalIgnoreCase)
-                || !int.TryParse(keyParts[^1], out var bundleId)) continue;
-
-            var fields = pair.Value.Split('/');
-            if (fields.Length < 3 || string.IsNullOrWhiteSpace(fields[2])) continue;
-            var tokens = fields[2].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var requirements = new List<CommunityBundleRequirement>();
-            for (var i = 0; i + 2 < tokens.Length; i += 3)
-            {
-                var itemId = QualifyBundleItemId(tokens[i]);
-                if (string.IsNullOrWhiteSpace(itemId) || !int.TryParse(tokens[i + 2], out var quality)) continue;
-                requirements.Add(new CommunityBundleRequirement(itemId, quality));
-            }
-            if (requirements.Count == 0) continue;
-
-            var name = fields.Length > 6 && !string.IsNullOrWhiteSpace(fields[6]) ? fields[6] : fields[0];
-            var requiredSlots = requirements.Count;
-            if (fields.Length > 4 && int.TryParse(fields[4], out var configuredSlots) && configuredSlots > 0)
-                requiredSlots = Math.Min(configuredSlots, requirements.Count);
-            this.communityBundles.Add(new CommunityBundleInfo(bundleId, keyParts[0], name, requiredSlots, requirements));
-        }
-        this.Monitor.Log($"Loaded {this.communityBundles.Count} active Community Center bundles.", LogLevel.Trace);
-    }
-
-    private static string QualifyBundleItemId(string rawId)
-    {
-        if (string.IsNullOrWhiteSpace(rawId) || rawId == "-1") return "";
-        try { return ItemRegistry.QualifyItemId(rawId); }
-        catch { return ""; }
-    }
-
-    private List<string> GetNeededBundleNames(Item item)
-    {
-        var names = new List<string>();
-        var depositedBundles = Game1.netWorldState.Value.Bundles;
-        foreach (var bundle in this.communityBundles)
-        {
-            var deposited = depositedBundles.GetValueOrDefault(bundle.Id) ?? Array.Empty<bool>();
-            if (deposited.Count(isDeposited => isDeposited) >= bundle.RequiredSlots) continue;
-            for (var i = 0; i < bundle.Requirements.Count; i++)
-            {
-                var requirement = bundle.Requirements[i];
-                if (requirement.ItemId != item.QualifiedItemId || item.Quality < requirement.MinimumQuality
-                    || (i < deposited.Length && deposited[i])) continue;
-                names.Add($"{bundle.Room}: {bundle.Name}");
-                break;
-            }
-        }
-        return names;
     }
 
     private void RefreshBirthdayWatch()
@@ -187,6 +126,7 @@ internal sealed class ModEntry : Mod
             Item item;
             try { item = ItemRegistry.Create(entry.Id); }
             catch { continue; }
+            if (!item.canBeGivenAsGift()) continue;
             var matches = birthdays
                 .Where(birthday => birthday.Npc.getGiftTasteForThisItem(item) == NPC.gift_taste_love)
                 .OrderBy(birthday => birthday.Days)
@@ -331,19 +271,31 @@ internal sealed class ModEntry : Mod
             return;
         }
         if (this.IsVillagerName(input)) return;
+        if (!TryParseTrackModifiers(ref input, out var quality, out var targetCount, out var hasExplicitAmount, out var modifierError))
+        {
+            this.ShowError("Invalid tracking modifier.", modifierError);
+            return;
+        }
         if (!TrySplitItemAndNote(input, out var itemName, out var note, out var hasNote))
         {
-            this.ShowError("Usage: /track [item], [note]. Type /track help for commands.");
+            this.ShowError("Usage: /track [item], [note] [-n|-s|-g|-i] [-a=amount]. Type /track help for commands.");
             return;
         }
         if (!this.TryFindItem(itemName, out var item, chat)) return;
         if (!this.data.Entries.TryGetValue(item.Id, out var entry)) this.data.Entries[item.Id] = entry = new TrackedEntry();
-        entry.Active = true;
+        var currentCount = this.CountInventoryItem(item.Id, quality);
+        if (!hasExplicitAmount) targetCount = currentCount + 1;
+        entry.Active = currentCount < targetCount;
+        entry.Quality = quality;
+        entry.TargetCount = targetCount;
         if (hasNote) entry.Note = note.Length > 64 ? note[..64] : note;
         this.inventoryBaselines[item.Id] = this.CountInventoryItem(item.Id);
+        this.qualityInventoryBaselines[item.Id] = this.CountQualityCounts(item.Id);
         this.Persist();
         this.QueueHudNotice(new HudNotice(
-            string.IsNullOrWhiteSpace(entry.Note) ? $"Now tracking {item.Name}." : $"Now tracking {item.Name} for {entry.Note}.",
+            currentCount >= targetCount
+                ? $"You already have {currentCount} {FormatTrackedItemName(item.Name, quality)}; goal of {targetCount} reached."
+                : string.IsNullOrWhiteSpace(entry.Note) ? $"Now tracking {FormatTrackedItemName(item.Name, quality)} ({currentCount}/{targetCount})." : $"Now tracking {FormatTrackedItemName(item.Name, quality)} ({currentCount}/{targetCount}) for {entry.Note}.",
             5000f,
             FadeDurationMs: 1000f,
             HighlightTerms: new[] { item.Name }));
@@ -351,9 +303,10 @@ internal sealed class ModEntry : Mod
 
     private void ShowCommandHelp(ChatBox chat)
     {
-        this.Reply(chat, "Item Tracker commands:");
-        this.Reply(chat, "/track [item], [note] - starts tracking item.");
-        this.Reply(chat, "Example: /track Acorn, Needed for a tree");
+        this.Reply(chat, $"{this.ModManifest.Name} {this.ModManifest.Version} commands");
+        this.Reply(chat, "/track [item], [note] [modifiers] - track an item by optional exact quality and amount.");
+        this.Reply(chat, "Modifiers: -n normal, -s silver, -g gold, -i iridium, -a=1 to 1000.");
+        this.Reply(chat, "Examples: /track Acorn, Needed for a tree; /track Parsnip -g -a=5");
         this.Reply(chat, "/untrack [item] - stop tracking item.");
         this.Reply(chat, "Use /track [item], [note] again to add or replace its note.");
         this.Reply(chat, "/tracking - show the list of tracked items and notes.");
@@ -404,6 +357,7 @@ internal sealed class ModEntry : Mod
         entry.Active = false;
         entry.Note = "";
         this.inventoryBaselines.Remove(item.Id);
+        this.qualityInventoryBaselines.Remove(item.Id);
         this.Persist();
         this.QueueHudNotice(new HudNotice($"Stopped tracking {item.Name}; its note was deleted.", 3000f, HighlightTerms: new[] { item.Name }));
     }
@@ -415,8 +369,11 @@ internal sealed class ModEntry : Mod
         this.Reply(chat, tracked.Count == 0 ? "Your wishlist is empty." : $"Currently tracking {tracked.Count} item(s):");
         foreach (var item in tracked)
         {
-            var note = this.data.Entries[item.Id].Note;
-            this.Reply(chat, $"- {item.Name}" + (string.IsNullOrWhiteSpace(note) ? "" : $" — {note}"));
+            var entry = this.data.Entries[item.Id];
+            var count = this.CountInventoryItem(item.Id, entry.Quality);
+            var trackedName = FormatTrackedItemName(item.Name, entry.Quality);
+            var note = entry.Note;
+            this.Reply(chat, $"- {trackedName} ({count}/{entry.TargetCount})" + (string.IsNullOrWhiteSpace(note) ? "" : $" — {note}"));
         }
     }
 
@@ -473,7 +430,9 @@ internal sealed class ModEntry : Mod
         {
             try
             {
-                if (villager.getGiftTasteForThisItem(ItemRegistry.Create(item.Id)) == NPC.gift_taste_love)
+                var gift = ItemRegistry.Create(item.Id);
+                if (gift.canBeGivenAsGift()
+                    && villager.getGiftTasteForThisItem(gift) == NPC.gift_taste_love)
                     lovedItems.Add(item);
             }
             catch (Exception ex)
@@ -536,6 +495,7 @@ internal sealed class ModEntry : Mod
         if (Context.IsWorldReady && e.Ticks % 4 == 0) this.CheckInventoryChanges();
         if (this.currentHudNotice is not null)
             this.currentHudNoticeTimeLeft = Math.Max(0, this.currentHudNoticeTimeLeft - (float)Game1.currentGameTime.ElapsedGameTime.TotalMilliseconds);
+        this.goalCelebrationTimeLeftMs = Math.Max(0, this.goalCelebrationTimeLeftMs - (float)Game1.currentGameTime.ElapsedGameTime.TotalMilliseconds);
         if (this.currentHudNotice is not null && this.currentHudNoticeTimeLeft <= 0)
         {
             this.currentHudNotice = null;
@@ -571,7 +531,10 @@ internal sealed class ModEntry : Mod
         batch.Draw(Game1.staminaRect, new Rectangle(panel.Right - 2, panel.Y, 2, panel.Height), Color.PaleGreen * alpha);
         for (var i = 0; i < lines.Count; i++)
         {
-            var position = new Vector2(panelX + 12, panelY + 8 + (i * 26));
+            var shakeX = this.currentHudNotice.IsGoalComplete && this.goalCelebrationTimeLeftMs > 0
+                ? MathF.Sin((float)Game1.currentGameTime.TotalGameTime.TotalMilliseconds / 24f) * 4f
+                : 0f;
+            var position = new Vector2(panelX + 12 + (i == 0 ? shakeX : 0), panelY + 8 + (i * 26));
             batch.DrawString(font, lines[i], position + new Vector2(2, 2), Color.Black * alpha);
             this.DrawHighlightedString(batch, font, lines[i], position, color, alpha, this.currentHudNotice.HighlightTerms);
         }
@@ -633,24 +596,29 @@ internal sealed class ModEntry : Mod
     {
         this.currentHudNotice = notice;
         this.currentHudNoticeTimeLeft = notice.DurationMs;
+        this.goalCelebrationTimeLeftMs = notice.IsGoalComplete ? 1800f : 0f;
     }
 
     private static List<string> WrapText(string text, SpriteFont font, float maxWidth)
     {
         var lines = new List<string>();
-        var currentLine = "";
-        foreach (var word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var paragraph in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
-            var candidate = currentLine.Length == 0 ? word : $"{currentLine} {word}";
-            if (currentLine.Length > 0 && font.MeasureString(candidate).X > maxWidth)
+            var currentLine = "";
+            foreach (var word in paragraph.Split(' ', StringSplitOptions.RemoveEmptyEntries))
             {
-                lines.Add(currentLine);
-                currentLine = word;
+                var candidate = currentLine.Length == 0 ? word : $"{currentLine} {word}";
+                if (currentLine.Length > 0 && font.MeasureString(candidate).X > maxWidth)
+                {
+                    lines.Add(currentLine);
+                    currentLine = word;
+                }
+                else currentLine = candidate;
             }
-            else currentLine = candidate;
+
+            if (currentLine.Length > 0) lines.Add(currentLine);
         }
 
-        if (currentLine.Length > 0) lines.Add(currentLine);
         return lines;
     }
 
@@ -663,22 +631,81 @@ internal sealed class ModEntry : Mod
         return itemName.Length > 0;
     }
 
+    private static bool TryParseTrackModifiers(ref string input, out int? quality, out int targetCount, out bool hasExplicitAmount, out string error)
+    {
+        quality = null;
+        targetCount = 1;
+        hasExplicitAmount = false;
+        error = "Use -n, -s, -g, or -i for an exact quality, and -a=1 through -a=1000 for an amount.";
+        var tokens = input.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+        var foundQuality = false;
+        var foundAmount = false;
+        while (tokens.Count > 0)
+        {
+            var token = tokens[^1].ToLowerInvariant();
+            var parsedQuality = token switch { "-n" => 0, "-s" => 1, "-g" => 2, "-i" => 4, _ => (int?)null };
+            if (parsedQuality.HasValue)
+            {
+                if (foundQuality) return false;
+                foundQuality = true;
+                quality = parsedQuality.Value;
+                tokens.RemoveAt(tokens.Count - 1);
+                continue;
+            }
+            if (token.StartsWith("-a=", StringComparison.Ordinal))
+            {
+                if (foundAmount || !int.TryParse(token[3..], out targetCount) || targetCount < 1 || targetCount > 1000) return false;
+                foundAmount = true;
+                hasExplicitAmount = true;
+                tokens.RemoveAt(tokens.Count - 1);
+                continue;
+            }
+            if (token.StartsWith("-", StringComparison.Ordinal) && token.Length == 2)
+                return false;
+            break;
+        }
+        input = string.Join(" ", tokens);
+        error = "";
+        return true;
+    }
+
+    private static string FormatTrackedItemName(string itemName, int? quality) => quality switch
+    {
+        0 => $"Normal {itemName}",
+        1 => $"Silver {itemName}",
+        2 => $"Gold {itemName}",
+        4 => $"Iridium {itemName}",
+        _ => itemName
+    };
+
+    private Dictionary<int, int> CountQualityCounts(string qualifiedId)
+    {
+        return Game1.player.Items
+            .Where(item => item is not null && item.QualifiedItemId == qualifiedId)
+            .GroupBy(item => item!.Quality)
+            .ToDictionary(group => group.Key, group => group.Sum(item => item!.Stack));
+    }
+
     private void OnInventoryChanged(object? sender, InventoryChangedEventArgs e)
     {
         if (!e.IsLocalPlayer || !Context.IsWorldReady) return;
         var updatedTrackingState = false;
-        var processedIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in e.Added.Concat(e.QuantityChanged.Where(change => change.NewSize > change.OldSize).Select(change => change.Item)))
+        foreach (var group in e.Added.Concat(e.QuantityChanged.Where(change => change.NewSize > change.OldSize).Select(change => change.Item)).GroupBy(item => item.QualifiedItemId, StringComparer.Ordinal))
         {
-            var id = item.QualifiedItemId;
-            if (!processedIds.Add(id)) continue;
+            var id = group.Key;
             var currentCount = this.CountInventoryItem(id);
-            if (this.inventoryBaselines.TryGetValue(id, out var previousCount) && currentCount <= previousCount)
-            {
-                this.inventoryBaselines[id] = currentCount;
-                continue;
-            }
+            var previousCount = this.inventoryBaselines.GetValueOrDefault(id, currentCount);
+            var previousQualityCounts = this.qualityInventoryBaselines.GetValueOrDefault(id) ?? new Dictionary<int, int>();
+            var trackedEntry = this.data.Entries.GetValueOrDefault(id);
+            var currentQualityCounts = this.CountQualityCounts(id);
+            var trackedQualityIncreased = trackedEntry?.Active == true && trackedEntry.Quality.HasValue
+                && currentQualityCounts.GetValueOrDefault(trackedEntry.Quality.Value) > previousQualityCounts.GetValueOrDefault(trackedEntry.Quality.Value);
             this.inventoryBaselines[id] = currentCount;
+            this.qualityInventoryBaselines[id] = currentQualityCounts;
+            if (currentCount <= previousCount && !trackedQualityIncreased) continue;
+            var item = trackedEntry?.Quality is int requiredQuality
+                ? group.FirstOrDefault(candidate => candidate.Quality == requiredQuality) ?? group.First()
+                : group.First();
             updatedTrackingState |= this.HandleAcquiredItem(item);
         }
         if (updatedTrackingState) this.Persist();
@@ -687,29 +714,43 @@ internal sealed class ModEntry : Mod
     private void ResetInventoryBaselines()
     {
         this.inventoryBaselines.Clear();
+        this.qualityInventoryBaselines.Clear();
         foreach (var id in this.GetMonitoredItemIds())
+        {
             this.inventoryBaselines[id] = this.CountInventoryItem(id);
+            this.qualityInventoryBaselines[id] = this.CountQualityCounts(id);
+        }
     }
 
-    private int CountInventoryItem(string qualifiedId) => Game1.player.Items
-        .Where(item => item is not null && item.QualifiedItemId == qualifiedId)
+    private int CountInventoryItem(string qualifiedId, int? quality = null) => Game1.player.Items
+        .Where(item => item is not null && item.QualifiedItemId == qualifiedId && (!quality.HasValue || item.Quality == quality.Value))
         .Sum(item => item!.Stack);
 
     private void CheckInventoryChanges()
     {
         var monitoredIds = this.GetMonitoredItemIds();
         foreach (var oldId in this.inventoryBaselines.Keys.Where(id => !monitoredIds.Contains(id)).ToList())
+        {
             this.inventoryBaselines.Remove(oldId);
+            this.qualityInventoryBaselines.Remove(oldId);
+        }
         foreach (var id in monitoredIds)
+        {
             if (!this.inventoryBaselines.ContainsKey(id)) this.inventoryBaselines[id] = this.CountInventoryItem(id);
+            if (!this.qualityInventoryBaselines.ContainsKey(id)) this.qualityInventoryBaselines[id] = this.CountQualityCounts(id);
+        }
         if (monitoredIds.Count == 0) return;
 
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var countsByQuality = new Dictionary<string, Dictionary<int, int>>(StringComparer.Ordinal);
         var representatives = new Dictionary<string, Item>(StringComparer.Ordinal);
         foreach (var item in Game1.player.Items)
         {
             if (item is null || !monitoredIds.Contains(item.QualifiedItemId)) continue;
             counts[item.QualifiedItemId] = counts.GetValueOrDefault(item.QualifiedItemId) + item.Stack;
+            if (!countsByQuality.TryGetValue(item.QualifiedItemId, out var qualityCounts))
+                countsByQuality[item.QualifiedItemId] = qualityCounts = new Dictionary<int, int>();
+            qualityCounts[item.Quality] = qualityCounts.GetValueOrDefault(item.Quality) + item.Stack;
             representatives[item.QualifiedItemId] = item;
         }
 
@@ -718,10 +759,25 @@ internal sealed class ModEntry : Mod
         {
             var currentCount = counts.GetValueOrDefault(id);
             var previousCount = this.inventoryBaselines[id];
-            if (currentCount < previousCount) this.inventoryBaselines[id] = currentCount;
-            else if (currentCount > previousCount && representatives.TryGetValue(id, out var item))
+            var previousQualityCounts = this.qualityInventoryBaselines[id];
+            var currentQualityCounts = countsByQuality.GetValueOrDefault(id) ?? new Dictionary<int, int>();
+            this.qualityInventoryBaselines[id] = currentQualityCounts;
+            if (representatives.TryGetValue(id, out var anyQualityItem))
             {
+                var trackedEntry = this.data.Entries.GetValueOrDefault(id);
+                var trackedQualityIncreased = trackedEntry?.Active == true && trackedEntry.Quality.HasValue
+                    && currentQualityCounts.GetValueOrDefault(trackedEntry.Quality.Value) > previousQualityCounts.GetValueOrDefault(trackedEntry.Quality.Value);
+                if (currentCount < previousCount && !trackedQualityIncreased)
+                {
+                    this.inventoryBaselines[id] = currentCount;
+                    continue;
+                }
+                if (currentCount <= previousCount && !trackedQualityIncreased) continue;
                 this.inventoryBaselines[id] = currentCount;
+                var item = trackedEntry?.Quality is int requiredQuality
+                    && currentQualityCounts.GetValueOrDefault(requiredQuality) > previousQualityCounts.GetValueOrDefault(requiredQuality)
+                    ? Game1.player.Items.FirstOrDefault(candidate => candidate is not null && candidate.QualifiedItemId == id && candidate.Quality == requiredQuality) ?? anyQualityItem
+                    : anyQualityItem;
                 updatedTrackingState |= this.HandleAcquiredItem(item);
             }
         }
@@ -732,7 +788,6 @@ internal sealed class ModEntry : Mod
     {
         var ids = this.data.Entries.Where(pair => pair.Value.Active).Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
         ids.UnionWith(this.birthdayWatch.Keys);
-        ids.UnionWith(this.communityBundles.SelectMany(bundle => bundle.Requirements).Select(requirement => requirement.ItemId));
         foreach (var quest in Game1.player.questLog.OfType<ItemDeliveryQuest>())
         {
             if (quest.completed.Value) continue;
@@ -745,13 +800,14 @@ internal sealed class ModEntry : Mod
     private bool HandleAcquiredItem(Item item)
     {
         var id = item.QualifiedItemId;
-        var hasActiveTracking = this.data.Entries.TryGetValue(id, out var entry) && entry.Active;
+        var hasActiveTracking = this.data.Entries.TryGetValue(id, out var entry)
+            && entry.Active
+            && (!entry.Quality.HasValue || entry.Quality.Value == item.Quality);
         var questNames = this.GetMatchingDeliveryQuestNames(id);
         var birthdayMatches = (this.birthdayWatch.GetValueOrDefault(id) ?? new List<BirthdayMatch>())
             .Where(match => match.Days != 0 || !this.HasGiftedNpcToday(match.NpcName))
             .ToList();
-        var bundleNames = this.GetNeededBundleNames(item);
-        if (!hasActiveTracking && questNames.Count == 0 && birthdayMatches.Count == 0 && bundleNames.Count == 0) return false;
+        if (!hasActiveTracking && questNames.Count == 0 && birthdayMatches.Count == 0) return false;
 
         var now = Game1.currentGameTime.TotalGameTime;
         if (this.lastNotificationByItem.TryGetValue(id, out var lastNotification)
@@ -759,25 +815,28 @@ internal sealed class ModEntry : Mod
             return false;
         this.lastNotificationByItem[id] = now;
 
+        var trackingComplete = false;
+        var currentTrackedCount = 0;
         if (hasActiveTracking)
         {
-            entry!.Active = false;
+            currentTrackedCount = this.CountInventoryItem(id, entry!.Quality);
+            trackingComplete = currentTrackedCount >= entry.TargetCount;
+            if (trackingComplete) entry.Active = false;
         }
         var note = hasActiveTracking && !string.IsNullOrWhiteSpace(entry!.Note) ? $" — {entry.Note}" : "";
         var questText = questNames.Count > 0 ? $"Needed for quest {string.Join(", ", questNames)}." : "";
-        var birthdayText = this.FormatBirthdayReminder(item.DisplayName, birthdayMatches);
-        var bundleText = bundleNames.Count switch
-        {
-            0 => "",
-            1 => $"Needed for {bundleNames[0]} bundle.",
-            _ => $"Needed for bundles: {string.Join(", ", bundleNames)}."
-        };
-        var title = $"{item.DisplayName} found!{note}";
-        var subtitle = string.Join(" ", new[] { questText, bundleText, birthdayText }.Where(text => !string.IsNullOrWhiteSpace(text)));
+        var birthdayTexts = FormatBirthdayReminder(birthdayMatches);
+        var title = hasActiveTracking
+            ? $"{FormatTrackedItemName(item.DisplayName, entry!.Quality)} found! {currentTrackedCount} of {entry.TargetCount}.{(trackingComplete ? " Goal complete!" : "")}{note}"
+            : $"{item.DisplayName} found!{note}";
+        if (birthdayTexts.Count > 0) title += $" {birthdayTexts[0]}";
+        var secondaryDetails = new[] { questText }
+            .Where(text => !string.IsNullOrWhiteSpace(text))
+            .Concat(birthdayTexts.Skip(1));
+        var subtitle = string.Join("\n", secondaryDetails);
         var duration = hasActiveTracking ? 10000f : questNames.Count > 0 ? 6000f : 4000f;
         var highlightTerms = new[] { item.DisplayName }
             .Concat(questNames)
-            .Concat(bundleNames)
             .Concat(birthdayMatches.Select(match => match.Name))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -785,9 +844,11 @@ internal sealed class ModEntry : Mod
             title,
             duration,
             Subtitle: string.IsNullOrWhiteSpace(subtitle) ? null : subtitle,
-            HighlightTerms: highlightTerms));
-        Game1.playSound("newArtifact");
-        return hasActiveTracking;
+            HighlightTerms: highlightTerms,
+            IsGoalComplete: trackingComplete));
+        if (trackingComplete) Game1.playSound("questcomplete");
+        else if (!hasActiveTracking) Game1.playSound("newArtifact");
+        return trackingComplete;
     }
 
     private bool HasGiftedNpcToday(string npcName)
@@ -796,24 +857,13 @@ internal sealed class ModEntry : Mod
             && friendship.GiftsToday > 0;
     }
 
-    private string FormatBirthdayReminder(string itemName, List<BirthdayMatch> matches)
+    private static List<string> FormatBirthdayReminder(List<BirthdayMatch> matches)
     {
-        if (matches.Count == 0) return "";
-        var maxWidth = Math.Max(160, Game1.viewport.Width - 48);
-        var text = "";
-        foreach (var match in matches)
+        return matches.Select(match =>
         {
             var when = match.Days == 0 ? "today" : match.Days == 1 ? "tomorrow" : $"in {match.Days} days";
-            var person = text.Length == 0
-                ? $"{match.Name} loves {itemName}; birthday {when}."
-                : $" {match.Name} loves it; birthday {when}.";
-            if (text.Length > 0 && Game1.smallFont.MeasureString($"{text}{person}").X > maxWidth)
-            {
-                break;
-            }
-            text += person;
-        }
-        return text;
+            return $"{match.Name} loves it; birthday {when}.";
+        }).ToList();
     }
 
     private List<QuestItemRequirement> GetActiveDeliveryQuestRequirements()
@@ -865,12 +915,11 @@ internal sealed class TrackedEntry
 {
     public string Note { get; set; } = "";
     public bool Active { get; set; }
+    public int? Quality { get; set; }
+    public int TargetCount { get; set; } = 1;
 }
 
 internal sealed record CatalogItem(string Id, string Name);
 internal sealed record BirthdayMatch(string NpcName, string Name, int Days);
-internal sealed record CommunityBundleInfo(int Id, string Room, string Name, int RequiredSlots, List<CommunityBundleRequirement> Requirements);
-internal sealed record CommunityBundleRequirement(string ItemId, int MinimumQuality);
 internal sealed record QuestItemRequirement(string ItemId, string QuestName, int RequiredCount);
-internal sealed record HudNotice(string Title, float DurationMs, bool IsError = false, string? Subtitle = null, float FadeDurationMs = 500f, string[]? HighlightTerms = null);
-
+internal sealed record HudNotice(string Title, float DurationMs, bool IsError = false, string? Subtitle = null, float FadeDurationMs = 500f, string[]? HighlightTerms = null, bool IsGoalComplete = false);

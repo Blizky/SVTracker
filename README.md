@@ -1,6 +1,6 @@
 # SVTracker
 
-A command-based SMAPI mod for tracking items you want to find. It saves each save file's wishlist and notes, then shows in-game HUD reminders when tracked items, quest items, Community Center bundle items, or timely birthday gifts enter your inventory.
+A command-based SMAPI mod for tracking items you want to find. It saves each save file's wishlist and notes, then shows in-game HUD reminders when tracked items, quest items, or timely birthday gifts enter your inventory.
 
 ## Requirements
 
@@ -19,7 +19,7 @@ Enter these in the in-game chat while a save is loaded:
 
 | Command | What it does |
 | --- | --- |
-| `/track [item], [note]` | Add an item to the wishlist. A note after the comma is optional. Running it again with a note adds or replaces that note. |
+| `/track [item], [note] [modifiers]` | Track an item, optionally by exact quality (`-n`, `-s`, `-g`, `-i`) and amount (`-a=1` to `-a=1000`). |
 | `/check [item name]` | Show how many of that item you have in your inventory. |
 | `/check [NPC name]` | List that villager's loved items and how many you have in your inventory and scanned chests. |
 | `/check quests` or `/check q` | List active item-delivery quest items and how many you own in your inventory and scanned chests. |
@@ -28,13 +28,12 @@ Enter these in the in-game chat while a save is loaded:
 | `/track reset` | Clear all saved tracked items and notes for the current save. |
 | `/track help` | Show the command help in chat. |
 
-Use the item's displayed name or qualified item ID. If a name matches multiple items, the mod reports the matching IDs. To include a note, put a comma after the item name, for example `/track Acorn, Needed for a tree`. Notes are limited to 64 characters; longer notes are silently truncated.
+Use the item's displayed name or qualified item ID. If a name matches multiple items, the mod reports the matching IDs. Quality modifiers match that exact quality. Without `-a`, the goal defaults to one additional matching item; it completes on the next matching pickup, even if you already own some. With `-a`, the amount is the target total currently in your inventory. The amount must be from 1 to 1000. Put optional modifiers at the end of the command, after any note, for example `/track Parsnip, Pantry goal -g -a=5`. Notes are limited to 64 characters; longer notes are silently truncated.
 
 ## Reminders
 
-- When a tracked item is acquired, it is automatically removed from the active tracking list and shows a ten-second HUD reminder with its note. The note remains saved; use `/track [item]` to track it again or `/track [item], [note]` to update its note.
+- When a tracked item is acquired, the HUD shows the current inventory total for the tracked quality. Amount goals stay active until that total reaches the target; the completion notice plays a sound and briefly shakes the text. The note remains saved.
 - A newly acquired item needed for an active item-delivery quest shows a HUD reminder with the quest information.
-- A newly acquired item still required for an incomplete Community Center bundle shows a reminder with the room and bundle name. Already-filled slots and completed bundles are ignored.
 - Repeated finds of the same item within one second produce only one HUD notification.
 - Each in-game morning, the mod checks birthdays in the next five days for villagers whose friendship isn't at its heart cap. If you acquire an item one of them loves, it shows a four-second gift reminder. Giving a villager a gift only suppresses further reminders for that villager when their birthday is today; it doesn't suppress reminders for upcoming birthdays. The nearest birthday appears first, with other villagers included when space allows. Birthday watches refresh daily and aren't saved as wishlist entries.
 - On a villager's birthday morning, the mod checks the player's inventory and chests in loaded locations and farm buildings. If it finds one or more gifts that villager loves, it shows a ten-second reminder saying the birthday is today and listing them.
