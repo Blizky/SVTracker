@@ -304,9 +304,7 @@ internal sealed class ModEntry : Mod
     private void ShowCommandHelp(ChatBox chat)
     {
         this.Reply(chat, $"{this.ModManifest.Name} {this.ModManifest.Version} commands");
-        this.Reply(chat, "/track [item], [note] [modifiers] - track an item by optional exact quality and amount.");
-        this.Reply(chat, "Modifiers: -n normal, -s silver, -g gold, -i iridium, -a=1 to 1000.");
-        this.Reply(chat, "Examples: /track Acorn, Needed for a tree; /track Parsnip -g -a=5");
+        this.Reply(chat, "/track [item], [note] - starts tracking item.");
         this.Reply(chat, "/untrack [item] - stop tracking item.");
         this.Reply(chat, "Use /track [item], [note] again to add or replace its note.");
         this.Reply(chat, "/tracking - show the list of tracked items and notes.");
