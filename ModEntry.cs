@@ -305,6 +305,7 @@ internal sealed class ModEntry : Mod
     {
         this.Reply(chat, $"{this.ModManifest.Name} {this.ModManifest.Version} commands");
         this.Reply(chat, "/track [item], [note] - starts tracking item.");
+        this.Reply(chat, "Example: /track Slate, to dye pants purple.");
         this.Reply(chat, "/untrack [item] - stop tracking item.");
         this.Reply(chat, "Use /track [item], [note] again to add or replace its note.");
         this.Reply(chat, "/tracking - show the list of tracked items and notes.");
