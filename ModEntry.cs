@@ -809,12 +809,6 @@ internal sealed class ModEntry : Mod
             .ToList();
         if (!hasActiveTracking && questNames.Count == 0 && birthdayMatches.Count == 0) return false;
 
-        var now = Game1.currentGameTime.TotalGameTime;
-        if (this.lastNotificationByItem.TryGetValue(id, out var lastNotification)
-            && now - lastNotification < TimeSpan.FromSeconds(1))
-            return false;
-        this.lastNotificationByItem[id] = now;
-
         var trackingComplete = false;
         var currentTrackedCount = 0;
         if (hasActiveTracking)
@@ -823,6 +817,14 @@ internal sealed class ModEntry : Mod
             trackingComplete = currentTrackedCount >= entry.TargetCount;
             if (trackingComplete) entry.Active = false;
         }
+
+        var now = Game1.currentGameTime.TotalGameTime;
+        if (this.lastNotificationByItem.TryGetValue(id, out var lastNotification)
+            && now - lastNotification < TimeSpan.FromSeconds(10)
+            && !trackingComplete)
+            return false;
+        this.lastNotificationByItem[id] = now;
+
         var note = hasActiveTracking && !string.IsNullOrWhiteSpace(entry!.Note) ? $" — {entry.Note}" : "";
         var questText = questNames.Count > 0 ? $"Needed for quest {string.Join(", ", questNames)}." : "";
         var birthdayTexts = FormatBirthdayReminder(birthdayMatches);

@@ -34,7 +34,7 @@ Use the item's displayed name or qualified item ID. If a name matches multiple i
 
 - When a tracked item is acquired, the HUD shows the current inventory total for the tracked quality. Amount goals stay active until that total reaches the target; the completion notice plays a sound and briefly shakes the text. The note remains saved.
 - A newly acquired item needed for an active item-delivery quest shows a HUD reminder with the quest information.
-- Repeated finds of the same item within one second produce only one HUD notification.
+- Repeated notifications for the same item are muted for ten seconds; the next notice shows the current inventory total. Goal completion is announced immediately.
 - Each in-game morning, the mod checks birthdays in the next five days for villagers whose friendship isn't at its heart cap. If you acquire an item one of them loves, it shows a four-second gift reminder. Giving a villager a gift only suppresses further reminders for that villager when their birthday is today; it doesn't suppress reminders for upcoming birthdays. The nearest birthday appears first, with other villagers included when space allows. Birthday watches refresh daily and aren't saved as wishlist entries.
 - On a villager's birthday morning, the mod checks the player's inventory and chests in loaded locations and farm buildings. If it finds one or more gifts that villager loves, it shows a ten-second reminder saying the birthday is today and listing them.
 - Notices appear in the upper-left HUD area. Item, villager, and quest names are highlighted in amber; other reminder text is green. Errors use amber text.
